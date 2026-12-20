@@ -7,7 +7,7 @@ import requests
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 
 from corpus import MCP_REVISION, SYSTEM
-from export_gguf import LLAMA_REVISION, QUANTS, filename
+from export_gguf import LLAMA_REVISION, QUANTS, adapter_checkpoint_mtime, filename, merged_checkpoint_mtime
 from run_model import BASE, REVISION
 from scoring import parse
 
@@ -92,15 +92,19 @@ Load PEFT with `PeftModel.from_pretrained(base_model, "rickkdev/sap-odata-toolus
 
 
 def check_artifact_freshness(target):
-    adapter = target / "adapter"
-    checkpoint = (adapter / "adapter_config.json", adapter / "adapter_model.safetensors")
-    if not all(path.is_file() for path in checkpoint):
-        raise RuntimeError("Adapter is incomplete")
-    adapter_mtime = max(path.stat().st_mtime_ns for path in checkpoint)
-    artifacts = ("fine_tuned.json", "gguf-smoke.json", *(filename(quant) for quant in QUANTS))
-    stale = [name for name in artifacts if (target / name).stat().st_mtime_ns < adapter_mtime]
+    adapter_mtime = adapter_checkpoint_mtime(target)
+    ggufs = tuple(filename(quant) for quant in QUANTS)
+    mtimes = {name: (target / name).stat().st_mtime_ns for name in ("fine_tuned.json", "gguf-smoke.json", *ggufs)}
+    stale = [name for name, mtime in mtimes.items() if mtime < adapter_mtime]
     if stale:
-        raise RuntimeError(f"Artifacts older than the adapter: {', '.join(stale)}. Re-run evaluation and GGUF export.")
+        raise RuntimeError(
+            f"Artifacts older than the adapter: {', '.join(stale)}. "
+            "Re-run evaluation and merge the adapter before re-exporting GGUFs."
+        )
+    merged_mtime = merged_checkpoint_mtime(target, adapter_mtime)
+    stale_ggufs = [name for name in ggufs if mtimes[name] < merged_mtime]
+    if stale_ggufs:
+        raise RuntimeError(f"GGUF files older than the merged checkpoint: {', '.join(stale_ggufs)}. Re-run GGUF export.")
 
 
 def main():

@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import export_gguf
 import publish
 
 
@@ -18,6 +19,11 @@ class ArtifactFreshnessTest(unittest.TestCase):
                           *(publish.filename(quant) for quant in publish.QUANTS))
         self.write(self.adapter / "adapter_config.json", 1)
         self.write(self.adapter / "adapter_model.safetensors", 1)
+        merged = self.target / "merged"
+        merged.mkdir()
+        self.shard = merged / "model-00001-of-00002.safetensors"
+        self.write(self.shard, 2)
+        self.write(merged / "model-00002-of-00002.safetensors", 2)
         for name in self.artifacts:
             self.write(self.target / name, 2)
 
@@ -50,6 +56,21 @@ class ArtifactFreshnessTest(unittest.TestCase):
 
     def test_current_outputs_are_accepted(self):
         publish.check_artifact_freshness(self.target)
+
+    def test_export_and_publish_reject_stale_shard_even_with_fresh_ggufs(self):
+        self.write(self.shard, 0)
+        with (patch("sys.argv", ["export_gguf.py", "llama.cpp", "--target", str(self.target)]),
+              patch.object(export_gguf.subprocess, "run") as run):
+            with self.assertRaisesRegex(RuntimeError, "Merged checkpoint is missing or older than the adapter"):
+                export_gguf.main()
+            run.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "Merged checkpoint is missing or older than the adapter"):
+            publish.check_artifact_freshness(self.target)
+
+    def test_publisher_rejects_ggufs_exported_before_remerge(self):
+        self.write(self.shard, 3)
+        with self.assertRaisesRegex(RuntimeError, "GGUF files older than the merged checkpoint"):
+            publish.check_artifact_freshness(self.target)
 
 
 if __name__ == "__main__":

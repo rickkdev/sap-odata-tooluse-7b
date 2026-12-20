@@ -19,6 +19,24 @@ def filename(quant):
     return f"sap-odata-tooluse-7b-{quant}.gguf"
 
 
+def adapter_checkpoint_mtime(target):
+    adapter = target / "adapter"
+    checkpoint = (adapter / "adapter_config.json", adapter / "adapter_model.safetensors")
+    if not all(path.is_file() for path in checkpoint):
+        raise RuntimeError("Adapter is incomplete")
+    return max(path.stat().st_mtime_ns for path in checkpoint)
+
+
+def merged_checkpoint_mtime(target, adapter_mtime):
+    shards = [path.stat().st_mtime_ns for path in (target / "merged").glob("model*.safetensors") if path.is_file()]
+    if not shards or min(shards) < adapter_mtime:
+        raise RuntimeError(
+            "Merged checkpoint is missing or older than the adapter. "
+            f"Re-run `python run_model.py merge --target {target}` before GGUF export."
+        )
+    return max(shards)
+
+
 def smoke(server, model, log):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -66,11 +84,12 @@ def main():
     parser.add_argument("llama_cpp", type=Path)
     parser.add_argument("--target", type=Path, default=Path("work"))
     args = parser.parse_args()
+    target = args.target.resolve()
+    merged_checkpoint_mtime(target, adapter_checkpoint_mtime(target))
     llama = args.llama_cpp.resolve()
     revision = subprocess.check_output(["git", "-C", str(llama), "rev-parse", "HEAD"], text=True).strip()
     if revision != LLAMA_REVISION:
         raise RuntimeError(f"Expected llama.cpp at {LLAMA_REVISION}; got {revision}")
-    target = args.target.resolve()
     converter = llama / "convert_hf_to_gguf.py"
     binary = llama / "build" / "bin"
     fp16 = target / "merged-f16.gguf"
