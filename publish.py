@@ -91,12 +91,25 @@ Load PEFT with `PeftModel.from_pretrained(base_model, "rickkdev/sap-odata-toolus
 """
 
 
+def check_artifact_freshness(target):
+    adapter = target / "adapter"
+    checkpoint = (adapter / "adapter_config.json", adapter / "adapter_model.safetensors")
+    if not all(path.is_file() for path in checkpoint):
+        raise RuntimeError("Adapter is incomplete")
+    adapter_mtime = max(path.stat().st_mtime_ns for path in checkpoint)
+    artifacts = ("fine_tuned.json", "gguf-smoke.json", *(filename(quant) for quant in QUANTS))
+    stale = [name for name in artifacts if (target / name).stat().st_mtime_ns < adapter_mtime]
+    if stale:
+        raise RuntimeError(f"Artifacts older than the adapter: {', '.join(stale)}. Re-run evaluation and GGUF export.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("work/safety"))
     parser.add_argument("--baseline", type=Path, default=Path("work"))
     args = parser.parse_args()
     target, baseline = args.target, args.baseline
+    check_artifact_freshness(target)
     train, base, initial = [json.loads((baseline / name).read_text()) for name in
                             ("training.json", "base.json", "fine_tuned.json")]
     safety_train, adapted, smoke = [json.loads((target / name).read_text()) for name in
@@ -129,8 +142,6 @@ def main():
         "eval/safety-training.json": target / "training.json",
         "eval/gguf-smoke.json": target / "gguf-smoke.json",
     })
-    if not {"adapter/adapter_config.json", "adapter/adapter_model.safetensors"} <= paths.keys():
-        raise RuntimeError("Adapter is incomplete")
     missing = [name for name, file in paths.items() if not Path(file).stat().st_size]
     if missing:
         raise RuntimeError(f"Empty artifacts: {missing}")
