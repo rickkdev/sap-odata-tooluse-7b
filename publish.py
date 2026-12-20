@@ -7,7 +7,7 @@ import requests
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 
 from corpus import MCP_REVISION, SYSTEM
-from export_gguf import LLAMA_REVISION, QUANTS, filename
+from export_gguf import LLAMA_REVISION, QUANTS, adapter_checkpoint_mtime, filename, merged_checkpoint_mtime
 from run_model import BASE, REVISION
 from scoring import parse
 
@@ -91,12 +91,29 @@ Load PEFT with `PeftModel.from_pretrained(base_model, "rickkdev/sap-odata-toolus
 """
 
 
+def check_artifact_freshness(target):
+    adapter_mtime = adapter_checkpoint_mtime(target)
+    ggufs = tuple(filename(quant) for quant in QUANTS)
+    mtimes = {name: (target / name).stat().st_mtime_ns for name in ("fine_tuned.json", "gguf-smoke.json", *ggufs)}
+    stale = [name for name, mtime in mtimes.items() if mtime < adapter_mtime]
+    if stale:
+        raise RuntimeError(
+            f"Artifacts older than the adapter: {', '.join(stale)}. "
+            "Re-run evaluation and merge the adapter before re-exporting GGUFs."
+        )
+    merged_mtime = merged_checkpoint_mtime(target, adapter_mtime)
+    stale_ggufs = [name for name in ggufs if mtimes[name] < merged_mtime]
+    if stale_ggufs:
+        raise RuntimeError(f"GGUF files older than the merged checkpoint: {', '.join(stale_ggufs)}. Re-run GGUF export.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("work/safety"))
     parser.add_argument("--baseline", type=Path, default=Path("work"))
     args = parser.parse_args()
     target, baseline = args.target, args.baseline
+    check_artifact_freshness(target)
     train, base, initial = [json.loads((baseline / name).read_text()) for name in
                             ("training.json", "base.json", "fine_tuned.json")]
     safety_train, adapted, smoke = [json.loads((target / name).read_text()) for name in
@@ -129,8 +146,6 @@ def main():
         "eval/safety-training.json": target / "training.json",
         "eval/gguf-smoke.json": target / "gguf-smoke.json",
     })
-    if not {"adapter/adapter_config.json", "adapter/adapter_model.safetensors"} <= paths.keys():
-        raise RuntimeError("Adapter is incomplete")
     missing = [name for name, file in paths.items() if not Path(file).stat().st_size]
     if missing:
         raise RuntimeError(f"Empty artifacts: {missing}")
