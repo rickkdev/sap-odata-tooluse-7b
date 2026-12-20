@@ -1,0 +1,10 @@
+torch==2.6.0
+transformers==4.51.3
+peft==0.15.2
+accelerate==1.6.0
+bitsandbytes==0.45.5
+huggingface-hub[hf-xet]==0.31.4
+sentencepiece==0.2.0
+protobuf==5.29.4
+cmake==3.31.6
+ninja==1.11.1.4
